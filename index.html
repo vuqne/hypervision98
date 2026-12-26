@@ -509,12 +509,12 @@ setInterval(() => {
 }, 150);
 const asApp = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 $("add").hidden = asApp;
-// 홈 화면 앱에서 iOS가 상태 표시줄만큼 짧은 높이를 알려줄 때가 있어 실제 화면 높이로 채운다
+// 홈 화면 앱에서 iOS가 화면 아래쪽을 잘라 그릴 때가 있다. 이때는 홈 막대 자리가 이미 비어 있으므로 아래 여백을 없앤다
 function fill() {
-  if (navigator.standalone !== true) return;
-  const wide = innerWidth > innerHeight, full = wide ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
-  document.body.style.bottom = "auto";
-  document.body.style.height = full + "px";
+  document.body.style.paddingBottom = "";
+  if (navigator.standalone !== true || innerWidth > innerHeight) return;
+  const cut = Math.max(screen.width, screen.height) - document.body.getBoundingClientRect().height;
+  if (cut > 30) document.body.style.paddingBottom = "3px";
 }
 fill(); addEventListener("resize", fill); addEventListener("orientationchange", () => setTimeout(fill, 400));
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
