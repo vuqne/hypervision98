@@ -44,6 +44,7 @@ body{position:fixed;inset:0;height:auto;box-shadow:none;display:grid;gap:5px;-we
 .tools,.pads{display:grid;gap:5px;min-width:0;min-height:0}
 .finder{position:relative;min-height:0;min-width:0;background:#000;box-shadow:var(--well);padding:2px}
 #out{width:100%;height:100%;object-fit:contain;display:block}
+#out.full{object-fit:cover}
 .win{background:var(--face);box-shadow:var(--up);padding:3px}
 .peekwin{position:absolute;right:10px;bottom:10px;width:112px;display:none}
 .frozen .peekwin{display:block}
@@ -89,7 +90,7 @@ input[type=checkbox]:checked{background:#fff url("data:image/svg+xml,%3Csvg xmln
   #titlebar{height:auto;padding:calc(env(safe-area-inset-top) + 3px) 5px 3px 7px}
   .finder,.tools,.pads,.status{margin:0 4px}
   .tools{grid-template-columns:repeat(4,1fr)}
-  .pads{grid-template-columns:1fr 1fr;grid-auto-rows:clamp(54px,8.4vh,72px)}
+  .pads{grid-template-columns:1fr 1fr;grid-auto-rows:clamp(54px,7.4vh,64px)}
   #setup{margin-bottom:calc(env(safe-area-inset-bottom) + 10px)}
 }
 /* 가로: 양손으로 잡고 왼손은 도구, 오른손은 효과 */
@@ -148,7 +149,8 @@ input[type=checkbox]:checked{background:#fff url("data:image/svg+xml,%3Csvg xmln
     <div><label class="chk"><input type="checkbox" id="latch"><span>누른 상태 유지</span></label>
     <label class="chk"><input type="checkbox" id="mirror"><span>좌우 반전</span></label>
     <label class="chk"><input type="checkbox" id="mic" checked><span>녹화할 때 소리도 녹음</span></label>
-    <label class="chk"><input type="checkbox" id="sfx" checked><span>소리에도 효과</span></label></div>
+    <label class="chk"><input type="checkbox" id="sfx" checked><span>소리에도 효과</span></label>
+    <label class="chk"><input type="checkbox" id="old" checked><span>옛날 음질</span></label></div>
   </div>
   <div class="row"><button class="btn" autofocus>확인</button></div></form></dialog>
 <dialog id="help"><form method="dialog"><div class="bar"><span>사용법</span><button aria-label="닫기"><svg width="8" height="7" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h2v1h1v1h2V1h1V0h2v1H7v1H6v1H5v1h1v1h1v1h1v1H6V6H5V5H3v1H2v1H0V6h1V5h1V4h1V3H2V2H1V1H0z"/></svg></button></div>
@@ -370,7 +372,7 @@ function setLive(on) {
   document.querySelectorAll(".need").forEach(b => { b.disabled = !on; });
   if (!on) { loopId++; Object.keys(fx).forEach(n => set(n, false)); if (recorder) stopRec(); }
 }
-let opening = false;
+let opening = false, micAsked = false;
 async function openCam() {
   if (opening) return;
   say("");
@@ -379,7 +381,13 @@ async function openCam() {
   opening = true; $("start").disabled = $("flip").disabled = true;
   try {
     if (stream) stream.getTracks().forEach(t => { t.onended = null; t.stop(); });
-    stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing}, width:{ideal:1280}, height:{ideal:960}, frameRate:{ideal:30}}});
+    const video = {facingMode:{ideal:facing}, width:{ideal:1280}, height:{ideal:960}, frameRate:{ideal:30}};
+    // 홈 화면 앱은 켤 때마다 권한을 물어서, 처음에 마이크까지 한 번에 묻고 마이크는 녹화 전까지 꺼둔다
+    const both = !micAsked && $("mic").checked;
+    micAsked = true;
+    try { stream = await navigator.mediaDevices.getUserMedia(both ? {video, audio:{echoCancellation:false, noiseSuppression:false}} : {video}); }
+    catch (e) { if (!both || e.name === "NotAllowedError") throw e; stream = await navigator.mediaDevices.getUserMedia({video}); }
+    stream.getAudioTracks().forEach(t => { t.stop(); stream.removeTrack(t); });
     cam.srcObject = stream;
     await cam.play();
     turn = turns[facing]; $("mirror").checked = facing === "user"; failures = 0;
@@ -433,7 +441,7 @@ $("open").onclick = () => $("setup").showModal();
 $("q").onclick = () => $("help").showModal();
 $("latch").onchange = () => Object.keys(fx).forEach(n => set(n, false));
 for (const id of ["power", "rough"]) { const v = store.get(id); if (v) $(id).value = v; }
-for (const id of ["latch", "mic", "sfx"]) { const v = store.get(id); if (v) $(id).checked = v === "1"; $(id).addEventListener("change", () => store.set(id, $(id).checked ? "1" : "0")); }
+for (const id of ["latch", "mic", "sfx", "old"]) { const v = store.get(id); if (v) $(id).checked = v === "1"; $(id).addEventListener("change", () => store.set(id, $(id).checked ? "1" : "0")); }
 const show = () => { $("powerV").value = "×" + $("power").value; $("roughV").value = RATES[$("rough").value][1]; };
 $("power").oninput = $("rough").oninput = show; show();
 $("power").onchange = () => store.set("power", $("power").value);
@@ -443,13 +451,15 @@ $("rough").onchange = () => { store.set("rough", $("rough").value); if (enc) bui
    화면 효과 버튼에 맞춰 녹음되는 소리도 바꾼다. 스피커로는 내보내지 않는다(하울링 방지).
    흘리기: 누르기 직전의 짧은 소리 한 조각을 계속 반복
    늘리기: 소리를 잘게 잘라 조각마다 증폭 값만큼 더듬듯 반복
-   얼리기: 누른 순간의 소리를 길게 늘어뜨리고, 떼면 거칠게 깨지며 돌아옴 */
+   얼리기: 누른 순간의 소리를 길게 늘어뜨리고, 떼면 거칠게 깨지며 돌아옴
+   옛날 음질: 좁은 음역, 22kHz 8비트, 작은 테이프 잡음. 효과 소리에도 함께 입힌다 */
 const TAPE = `
 class Tape extends AudioWorkletProcessor {
   constructor() {
     super();
     this.ring = new Float32Array(sampleRate * 2); this.w = 0;
-    this.st = {on:true, stretch:false, drift:false, freeze:false, power:4, hold:1};
+    this.st = {on:true, stretch:false, drift:false, freeze:false, power:4, hold:1, old:false};
+    this.old = 0; this.h1 = this.h2 = this.l1 = this.l2 = this.l3 = this.ns = 0;
     this.g = [1, 0, 0, 0]; this.mode = 0; this.tail = 0; this.n = 0; this.held = 0;
     this.xf = Math.round(sampleRate * .008);
     this.loops = [null, null]; this.pad = null;
@@ -495,6 +505,14 @@ class Tape extends AudioWorkletProcessor {
     }
     return s * .8;
   }
+  tapeTone(x) {
+    const a = 1 - Math.exp(-2 * Math.PI * 170 / sampleRate), b = 1 - Math.exp(-2 * Math.PI * 6500 / sampleRate);
+    this.h1 += a * (x - this.h1); let y = x - this.h1;
+    this.h2 += a * (y - this.h2); y -= this.h2;
+    this.l1 += b * (y - this.l1); this.l2 += b * (this.l1 - this.l2);
+    this.ns += .35 * ((Math.random() * 2 - 1) - this.ns);
+    return Math.tanh(this.l2 * 1.7) / 1.25 + this.ns * .009;
+  }
   process(ins, outs) {
     const src = ins[0] && ins[0][0], out = outs[0], len = out[0].length, step = 1 / (sampleRate * .008);
     for (let j = 0; j < len; j++) {
@@ -508,7 +526,10 @@ class Tape extends AudioWorkletProcessor {
       }
       this.tail = Math.max(0, this.tail - 1 / (sampleRate * .7));
       const h = Math.max(this.mode ? this.st.hold : 1, 1 + Math.round(this.tail * 14));
-      if (this.n++ % h === 0) this.held = y;
+      this.old += ((this.st.old ? 1 : 0) - this.old) * .002;
+      const old = this.old > .001 || this.st.old, t = old ? this.tapeTone(y) : y;
+      y += (t - y) * this.old;
+      if (this.n++ % (old ? Math.max(h, Math.round(sampleRate / 22050)) : h) === 0) this.held = old ? Math.round(y * 127) / 127 : y;
       y = Math.max(-1, Math.min(1, this.held));
       for (const c of out) c[j] = y;
     }
@@ -518,7 +539,7 @@ class Tape extends AudioWorkletProcessor {
 registerProcessor("tape", Tape);`;
 let tape = null;
 function tellTape(extra) {
-  if (tape) tape.port.postMessage(extra || {on:$("sfx").checked, ...fx, power:+$("power").value, hold:[8, 5, 2, 1, 1][$("rough").value]});
+  if (tape) tape.port.postMessage(extra || {on:$("sfx").checked, old:$("old").checked, ...fx, power:+$("power").value, hold:[8, 5, 2, 1, 1][$("rough").value]});
 }
 /* 마이크 소리를 효과기에 통과시켜 녹음용 트랙으로 돌려준다. 안 되는 기기에서는 원래 소리를 그대로 쓴다 */
 async function openMic() {
@@ -601,10 +622,16 @@ function stopRec() {
   $("rec").classList.remove("on"); $("rec").textContent = "녹화";
 }
 
-for (const id of ["power", "rough", "sfx"]) $(id).addEventListener("input", () => tellTape());
+for (const id of ["power", "rough", "sfx", "old"]) $(id).addEventListener("input", () => tellTape());
 
 /* ---------- 상태 표시줄 ---------- */
+// 띠가 얇게 남을 때는 화면을 꽉 채운다. 비율이 크게 다르면(옆으로 누운 영상 등) 많이 잘리므로 전체를 보여준다
+function cover() {
+  const b = out.clientWidth / out.clientHeight, v = out.width / out.height;
+  out.classList.toggle("full", Math.max(b / v, v / b) < 1.35);
+}
 setInterval(() => {
+  cover();
   const p = n => String(n).padStart(2, "0"), put = (id, t) => { if ($(id).textContent !== t) $(id).textContent = t; };
   const names = Object.keys(fx).filter(n => fx[n]).map(n => NAMES[n]).join(", ");
   put("tip", note || names || (document.body.classList.contains("live") ? "준비" : "카메라 꺼짐"));
