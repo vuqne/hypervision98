@@ -452,14 +452,15 @@ $("rough").onchange = () => { store.set("rough", $("rough").value); if (enc) bui
    흘리기: 누르기 직전의 짧은 소리 한 조각을 계속 반복
    늘리기: 소리를 잘게 잘라 조각마다 증폭 값만큼 더듬듯 반복
    얼리기: 누른 순간의 소리를 길게 늘어뜨리고, 떼면 거칠게 깨지며 돌아옴
-   옛날 음질: 좁은 음역, 22kHz 8비트, 작은 테이프 잡음. 효과 소리에도 함께 입힌다 */
+   옛날 음질: 작은 마이크처럼 얇고 쨍한 소리. 효과 소리에도 함께 입힌다 */
 const TAPE = `
 class Tape extends AudioWorkletProcessor {
   constructor() {
     super();
     this.ring = new Float32Array(sampleRate * 2); this.w = 0;
     this.st = {on:true, stretch:false, drift:false, freeze:false, power:4, hold:1, old:false};
-    this.old = 0; this.h1 = this.h2 = this.l1 = this.l2 = this.l3 = this.ns = 0;
+    this.old = 0; this.h1 = this.h2 = this.env = 0;
+    this.eq = [this.peak(3200, .8, 5), this.low(9000, .7)]; this.fall = Math.exp(-1 / (sampleRate * .6));
     this.g = [1, 0, 0, 0]; this.mode = 0; this.tail = 0; this.n = 0; this.held = 0;
     this.xf = Math.round(sampleRate * .008);
     this.loops = [null, null]; this.pad = null;
@@ -505,13 +506,24 @@ class Tape extends AudioWorkletProcessor {
     }
     return s * .8;
   }
-  tapeTone(x) {
-    const a = 1 - Math.exp(-2 * Math.PI * 170 / sampleRate), b = 1 - Math.exp(-2 * Math.PI * 6500 / sampleRate);
+  tapeTone(x) { // 옛날 디카 마이크처럼 저음을 빼고 3kHz 부근을 살짝 세운다. 잡음은 넣지 않는다
+    const a = 1 - Math.exp(-2 * Math.PI * 160 / sampleRate);
     this.h1 += a * (x - this.h1); let y = x - this.h1;
     this.h2 += a * (y - this.h2); y -= this.h2;
-    this.l1 += b * (y - this.l1); this.l2 += b * (this.l1 - this.l2);
-    this.ns += .35 * ((Math.random() * 2 - 1) - this.ns);
-    return Math.tanh(this.l2 * 1.7) / 1.25 + this.ns * .009;
+    for (const q of this.eq) {
+      const o = q.b0 * y + q.z1; q.z1 = q.b1 * y - q.a1 * o + q.z2; q.z2 = q.b2 * y - q.a2 * o; y = o;
+    }
+    this.env = Math.max(Math.abs(y), this.env * this.fall);
+    const ref = Math.max(this.env, .002);
+    return Math.tanh(y / ref * .6) / .6 * ref * .95; // 큰 소리 끝이 살짝 눌리는 정도
+  }
+  peak(f, q, db) {
+    const w = 2 * Math.PI * f / sampleRate, A = 10 ** (db / 40), al = Math.sin(w) / (2 * q), c = Math.cos(w), n = 1 + al / A;
+    return {b0:(1 + al * A) / n, b1:-2 * c / n, b2:(1 - al * A) / n, a1:-2 * c / n, a2:(1 - al / A) / n, z1:0, z2:0};
+  }
+  low(f, q) {
+    const w = 2 * Math.PI * Math.min(f, sampleRate * .45) / sampleRate, al = Math.sin(w) / (2 * q), c = Math.cos(w), n = 1 + al;
+    return {b0:(1 - c) / 2 / n, b1:(1 - c) / n, b2:(1 - c) / 2 / n, a1:-2 * c / n, a2:(1 - al) / n, z1:0, z2:0};
   }
   process(ins, outs) {
     const src = ins[0] && ins[0][0], out = outs[0], len = out[0].length, step = 1 / (sampleRate * .008);
@@ -529,7 +541,7 @@ class Tape extends AudioWorkletProcessor {
       this.old += ((this.st.old ? 1 : 0) - this.old) * .002;
       const old = this.old > .001 || this.st.old, t = old ? this.tapeTone(y) : y;
       y += (t - y) * this.old;
-      if (this.n++ % (old ? Math.max(h, Math.round(sampleRate / 22050)) : h) === 0) this.held = old ? Math.round(y * 127) / 127 : y;
+      if (this.n++ % h === 0) this.held = y;
       y = Math.max(-1, Math.min(1, this.held));
       for (const c of out) c[j] = y;
     }
