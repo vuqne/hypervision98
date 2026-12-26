@@ -513,12 +513,16 @@ $("add").hidden = asApp;
 function fill() {
   if (navigator.standalone !== true) return;
   const wide = innerWidth > innerHeight, full = wide ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
-  const gap = full - innerHeight;
-  document.body.style.bottom = gap > 0 && gap < 120 ? "auto" : "";
-  document.body.style.height = gap > 0 && gap < 120 ? full + "px" : "";
+  document.body.style.bottom = "auto";
+  document.body.style.height = full + "px";
 }
 fill(); addEventListener("resize", fill); addEventListener("orientationchange", () => setTimeout(fill, 400));
-if ("serviceWorker" in navigator && location.protocol === "https:" || location.hostname === "localhost") navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+  // 새 버전이 설치되면 카메라가 꺼져 있을 때만 바로 새로 고친다
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (had && !document.body.classList.contains("live") && !opening) location.reload(); });
+  navigator.serviceWorker.register("sw.js", {updateViaCache:"none"}).catch(() => {});
+}
 </script>
 </body>
 </html>
