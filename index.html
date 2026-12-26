@@ -147,7 +147,8 @@ input[type=checkbox]:checked{background:#fff url("data:image/svg+xml,%3Csvg xmln
     <div class="line"><span>화면이 누워 보일 때</span><button type="button" class="btn" id="turn">90도 돌리기</button></div></div>
     <div><label class="chk"><input type="checkbox" id="latch"><span>누른 상태 유지</span></label>
     <label class="chk"><input type="checkbox" id="mirror"><span>좌우 반전</span></label>
-    <label class="chk"><input type="checkbox" id="mic" checked><span>녹화할 때 소리도 녹음</span></label></div>
+    <label class="chk"><input type="checkbox" id="mic" checked><span>녹화할 때 소리도 녹음</span></label>
+    <label class="chk"><input type="checkbox" id="sfx" checked><span>소리에도 효과</span></label></div>
   </div>
   <div class="row"><button class="btn" autofocus>확인</button></div></form></dialog>
 <dialog id="help"><form method="dialog"><div class="bar"><span>사용법</span><button aria-label="닫기"><svg width="8" height="7" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h2v1h1v1h2V1h1V0h2v1H7v1H6v1H5v1h1v1h1v1h1v1H6V6H5V5H3v1H2v1H0V6h1V5h1V4h1V3H2V2H1V1H0z"/></svg></button></div>
@@ -411,6 +412,7 @@ const pads = {};
 function set(name, on) {
   if (on && !document.body.classList.contains("live")) return;
   fx[name] = on;
+  tellTape();
   pads[name].classList.toggle("on", on);
   pads[name].setAttribute("aria-pressed", on);
   if (name === "freeze") $("finder").classList.toggle("frozen", on);
@@ -426,16 +428,117 @@ document.querySelectorAll("[data-fx]").forEach(b => {
   b.onkeyup = e => { if (e.key === " " || e.key === "Enter") lift(n); };
 });
 addEventListener("contextmenu", e => e.preventDefault());
-$("clean").onclick = () => { wantKey = true; };
+$("clean").onclick = () => { wantKey = true; tellTape({clean:true}); };
 $("open").onclick = () => $("setup").showModal();
 $("q").onclick = () => $("help").showModal();
 $("latch").onchange = () => Object.keys(fx).forEach(n => set(n, false));
 for (const id of ["power", "rough"]) { const v = store.get(id); if (v) $(id).value = v; }
-for (const id of ["latch", "mic"]) { const v = store.get(id); if (v) $(id).checked = v === "1"; $(id).addEventListener("change", () => store.set(id, $(id).checked ? "1" : "0")); }
+for (const id of ["latch", "mic", "sfx"]) { const v = store.get(id); if (v) $(id).checked = v === "1"; $(id).addEventListener("change", () => store.set(id, $(id).checked ? "1" : "0")); }
 const show = () => { $("powerV").value = "×" + $("power").value; $("roughV").value = RATES[$("rough").value][1]; };
 $("power").oninput = $("rough").oninput = show; show();
 $("power").onchange = () => store.set("power", $("power").value);
 $("rough").onchange = () => { store.set("rough", $("rough").value); if (enc) buildEngine(); };
+
+/* ---------- 소리 효과 ----------
+   화면 효과 버튼에 맞춰 녹음되는 소리도 바꾼다. 스피커로는 내보내지 않는다(하울링 방지).
+   흘리기: 누르기 직전의 짧은 소리 한 조각을 계속 반복
+   늘리기: 소리를 잘게 잘라 조각마다 증폭 값만큼 더듬듯 반복
+   얼리기: 누른 순간의 소리를 길게 늘어뜨리고, 떼면 거칠게 깨지며 돌아옴 */
+const TAPE = `
+class Tape extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.ring = new Float32Array(sampleRate * 2); this.w = 0;
+    this.st = {on:true, stretch:false, drift:false, freeze:false, power:4, hold:1};
+    this.g = [1, 0, 0, 0]; this.mode = 0; this.tail = 0; this.n = 0; this.held = 0;
+    this.xf = Math.round(sampleRate * .008);
+    this.loops = [null, null]; this.pad = null;
+    this.port.onmessage = e => {
+      if (e.data.clean) { this.tail = 0; this.begin(this.mode); return; }
+      Object.assign(this.st, e.data);
+      const s = this.st, m = !s.on ? 0 : s.freeze ? 3 : s.drift ? 2 : s.stretch ? 1 : 0;
+      if (m !== this.mode) { if (this.mode === 3 && m === 0 && s.on) this.tail = 1; this.begin(m); this.mode = m; }
+    };
+  }
+  back(len, skip) { // 최근 소리에서 len만큼 복사
+    const r = this.ring, N = r.length, o = new Float32Array(len);
+    for (let i = 0, p = (this.w - len - skip + 2 * N) % N; i < len; i++) { o[i] = r[p]; if (++p === N) p = 0; }
+    return o;
+  }
+  grab(len) { // 직전 조각. 거의 무음이면 바로 앞 0.5초에서 가장 큰 조각을 쓴다
+    const rms = a => { let s = 0; for (const v of a) s += v * v; return Math.sqrt(s / a.length); };
+    let best = this.back(len, 0), top = rms(best) * 3;
+    for (let k = Math.round(len / 2); k < sampleRate * .5; k += Math.round(len / 2)) { const a = this.back(len, k), v = rms(a); if (v > top) { best = a; top = v; } }
+    return best;
+  }
+  size(m) {
+    const p = this.st.power;
+    return Math.round(sampleRate * (m === 1 ? .07 : this.st.stretch ? Math.max(.018, .28 / p) : .14));
+  }
+  begin(m) {
+    if (m === 1 || m === 2) { const L = this.size(m); this.loops[m - 1] = {L, cur:this.grab(L + this.xf), next:null, i:0, rep:0}; }
+    if (m === 3) { const G = Math.round(sampleRate * .2); this.pad = {G, buf:this.grab(G * 2), gr:[0, 1, 2, 3].map(k => ({i:Math.round(G * k / 4), at:Math.floor(Math.random() * G)}))}; }
+  }
+  loop(m) {
+    const v = this.loops[m - 1], xf = this.xf, k = v.i - (v.L - xf);
+    if (k === 0) v.next = m === 1 && v.rep + 1 >= this.st.power ? this.back(v.L + xf, 0) : v.cur;
+    let s = v.cur[xf + v.i];
+    if (k >= 0) { const t = k / xf; s = s * (1 - t) + v.next[k] * t; }
+    if (++v.i >= v.L) { v.rep = v.next === v.cur ? v.rep + 1 : 0; v.cur = v.next; v.i = 0; }
+    return s;
+  }
+  drone() {
+    const v = this.pad; let s = 0;
+    for (const g of v.gr) {
+      s += v.buf[g.at + g.i] * (.5 - .5 * Math.cos(2 * Math.PI * g.i / v.G));
+      if (++g.i >= v.G) { g.i = 0; g.at = Math.floor(Math.random() * v.G); }
+    }
+    return s * .8;
+  }
+  process(ins, outs) {
+    const src = ins[0] && ins[0][0], out = outs[0], len = out[0].length, step = 1 / (sampleRate * .008);
+    for (let j = 0; j < len; j++) {
+      const x = src ? src[j] : 0;
+      this.ring[this.w] = x; if (++this.w === this.ring.length) this.w = 0;
+      let y = 0;
+      for (let m = 0; m < 4; m++) {
+        const to = m === this.mode ? 1 : 0;
+        this.g[m] = to ? Math.min(1, this.g[m] + step) : Math.max(0, this.g[m] - step);
+        if (this.g[m] > 0) y += this.g[m] * (m === 0 ? x : m === 3 ? this.drone() : this.loop(m));
+      }
+      this.tail = Math.max(0, this.tail - 1 / (sampleRate * .7));
+      const h = Math.max(this.mode ? this.st.hold : 1, 1 + Math.round(this.tail * 14));
+      if (this.n++ % h === 0) this.held = y;
+      y = Math.max(-1, Math.min(1, this.held));
+      for (const c of out) c[j] = y;
+    }
+    return true;
+  }
+}
+registerProcessor("tape", Tape);`;
+let tape = null;
+function tellTape(extra) {
+  if (tape) tape.port.postMessage(extra || {on:$("sfx").checked, ...fx, power:+$("power").value, hold:[8, 5, 2, 1, 1][$("rough").value]});
+}
+/* 마이크 소리를 효과기에 통과시켜 녹음용 트랙으로 돌려준다. 안 되는 기기에서는 원래 소리를 그대로 쓴다 */
+async function openMic() {
+  const Ctx = window.AudioContext || window.webkitAudioContext, ctx = Ctx ? new Ctx() : null; // 버튼을 누른 순간에 만들어야 아이폰이 허용한다
+  let mic;
+  try { mic = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false}}); }
+  catch (e) { if (ctx) ctx.close(); throw e; }
+  const close = () => { tape = null; mic.getTracks().forEach(t => t.stop()); if (ctx && ctx.state !== "closed") ctx.close(); };
+  try {
+    const url = URL.createObjectURL(new Blob([TAPE], {type:"text/javascript"}));
+    await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+    if (ctx.state !== "running") await Promise.race([ctx.resume(), new Promise((_, no) => setTimeout(no, 1500, new Error("오디오 시작 안 됨")))]);
+    const node = new AudioWorkletNode(ctx, "tape", {numberOfInputs:1, numberOfOutputs:1, outputChannelCount:[1]});
+    const dest = ctx.createMediaStreamDestination(), mute = ctx.createGain();
+    mute.gain.value = 0;
+    ctx.createMediaStreamSource(mic).connect(node); node.connect(dest); node.connect(mute); mute.connect(ctx.destination);
+    tape = node; tellTape();
+    return {tracks:dest.stream.getAudioTracks(), close};
+  } catch (e) { console.error(e); tape = null; flash("소리 효과 없이 녹화합니다."); return {tracks:mic.getAudioTracks(), close}; }
+}
 
 /* ---------- 저장 ----------
    아이폰은 공유 창을 거쳐야 사진 앱에 저장되고, 공유 창은 버튼을 누른 순간에만 열 수 있다. */
@@ -473,23 +576,23 @@ $("rec").onclick = async () => {
   if (recorder) return stopRec();
   recBusy = true;
   let audio = null;
-  if ($("mic").checked) try { audio = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false}}); }
+  if ($("mic").checked) try { audio = await openMic(); }
   catch { flash("소리 없이 녹화합니다."); }
-  let tracks = audio ? audio.getAudioTracks() : [];
+  let tracks = audio ? audio.tracks : [];
   try {
     tracks = [...out.captureStream(30).getVideoTracks(), ...tracks];
     const mimeType = ["video/mp4;codecs=avc1.42E01F,mp4a.40.2", "video/mp4;codecs=avc1.42E01F,opus", "video/mp4", "video/webm"].find(t => MediaRecorder.isTypeSupported(t));
     const parts = [], r = new MediaRecorder(new MediaStream(tracks), {mimeType, videoBitsPerSecond:1e7});
     r.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
     r.onstop = () => {
-      tracks.forEach(t => t.stop());
+      tracks.forEach(t => t.stop()); if (audio) audio.close();
       if (recorder === r) stopRec();
       if (parts.length) offer(new Blob(parts, {type:r.mimeType || mimeType}), (r.mimeType || mimeType).includes("mp4") ? "mp4" : "webm");
     };
     r.start(1000);
     recorder = r; recStart = performance.now();
     $("rec").classList.add("on"); $("rec").textContent = "끝내기";
-  } catch (e) { console.error(e); tracks.forEach(t => t.stop()); flash("녹화를 시작하지 못했습니다."); }
+  } catch (e) { console.error(e); tracks.forEach(t => t.stop()); if (audio) audio.close(); flash("녹화를 시작하지 못했습니다."); }
   recBusy = false;
 };
 function stopRec() {
@@ -497,6 +600,8 @@ function stopRec() {
   if (r && r.state !== "inactive") r.stop();
   $("rec").classList.remove("on"); $("rec").textContent = "녹화";
 }
+
+for (const id of ["power", "rough", "sfx"]) $(id).addEventListener("input", () => tellTape());
 
 /* ---------- 상태 표시줄 ---------- */
 setInterval(() => {
